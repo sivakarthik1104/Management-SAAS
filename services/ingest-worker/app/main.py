@@ -166,7 +166,13 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
-    r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    r = redis.Redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        socket_connect_timeout=15,
+        socket_timeout=max(60, (settings.block_ms // 1000) + 15),
+        health_check_interval=30,
+    )
     ensure_group(r)
     s3 = make_s3_client()
     conn = psycopg.connect(settings.database_url, autocommit=False)
@@ -188,13 +194,16 @@ def main() -> None:
                 messages_batch = reclaim_stale_jobs(r)
 
             if not messages_batch:
-                entries = r.xreadgroup(
-                    settings.consumer_group,
-                    settings.consumer_name,
-                    {settings.stream_key: ">"},
-                    count=1,
-                    block=settings.block_ms,
-                )
+                try:
+                    entries = r.xreadgroup(
+                        settings.consumer_group,
+                        settings.consumer_name,
+                        {settings.stream_key: ">"},
+                        count=1,
+                        block=settings.block_ms,
+                    )
+                except redis.exceptions.TimeoutError:
+                    continue
                 if not entries:
                     continue
                 for _stream, msgs in entries:

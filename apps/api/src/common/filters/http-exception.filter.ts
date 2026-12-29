@@ -46,6 +46,10 @@ export class NormalizedExceptionFilter implements ExceptionFilter {
         }
       }
     } else if (exception instanceof Error) {
+      console.error(
+        `[API ERROR] ${req.method} ${req.originalUrl} (${requestId}):`,
+        exception.message,
+      );
       message =
         process.env.NODE_ENV === 'production'
           ? 'Internal server error'
