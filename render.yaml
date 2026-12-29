@@ -1,11 +1,11 @@
-# Render Blueprint — deploys NestJS API + Python Ingestion Worker from GitHub.
-# Docs: https://render.com/docs/blueprint-spec
+# Render Blueprint — 100% Free Tier ($0/month, no paid worker service).
+# Bundles NestJS API + Python ingestion worker in one free Render Web Service.
 
 services:
   - type: web
     name: knowledge-saas-api
     runtime: docker
-    dockerfilePath: ./apps/api/Dockerfile
+    dockerfilePath: ./Dockerfile.render
     dockerContext: .
     plan: free
     healthCheckPath: /api/v1/health
@@ -18,6 +18,10 @@ services:
         value: "true"
       - key: COOKIE_SAME_SITE
         value: "none"
+      - key: INGEST_BLOCK_MS
+        value: "30000"
+      - key: INGEST_RECLAIM_INTERVAL_S
+        value: "300"
       - key: DATABASE_URL
         sync: false
       - key: DATABASE_ADMIN_URL
@@ -35,15 +39,15 @@ services:
       - key: S3_PUBLIC_ENDPOINT
         sync: false
       - key: S3_REGION
-        value: us-east-1
-      - key: S3_BUCKET
         sync: false
+      - key: S3_BUCKET
+        value: knowledge-docs
       - key: S3_ACCESS_KEY_ID
         sync: false
       - key: S3_SECRET_ACCESS_KEY
         sync: false
       - key: S3_FORCE_PATH_STYLE
-        value: "false"
+        value: "true"
       - key: LLM_PROVIDER
         value: mock
       - key: OPENAI_API_KEY
@@ -51,30 +55,4 @@ services:
       - key: STRIPE_SECRET_KEY
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
-        sync: false
-
-  - type: worker
-    name: knowledge-saas-ingest-worker
-    runtime: docker
-    dockerfilePath: ./services/ingest-worker/Dockerfile
-    dockerContext: ./services/ingest-worker
-    plan: starter
-    envVars:
-      - key: DATABASE_URL
-        sync: false
-      - key: REDIS_URL
-        sync: false
-      - key: S3_ENDPOINT
-        sync: false
-      - key: S3_REGION
-        value: us-east-1
-      - key: S3_BUCKET
-        sync: false
-      - key: S3_ACCESS_KEY_ID
-        sync: false
-      - key: S3_SECRET_ACCESS_KEY
-        sync: false
-      - key: LLM_PROVIDER
-        value: mock
-      - key: OPENAI_API_KEY
         sync: false

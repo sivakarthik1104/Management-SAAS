@@ -8,6 +8,7 @@ import signal
 import sys
 import time
 import boto3
+from botocore.config import Config
 import psycopg
 import redis
 
@@ -33,12 +34,18 @@ def _handle_signal(_sig: int, _frame: object) -> None:
 
 
 def make_s3_client():
+    boto_cfg = (
+        Config(s3={"addressing_style": "path"}, signature_version="s3v4")
+        if settings.s3_force_path_style
+        else Config(signature_version="s3v4")
+    )
     return boto3.client(
         "s3",
         endpoint_url=settings.s3_endpoint,
         region_name=settings.s3_region,
         aws_access_key_id=settings.s3_access_key,
         aws_secret_access_key=settings.s3_secret_key,
+        config=boto_cfg,
     )
 
 
@@ -176,7 +183,7 @@ def main() -> None:
         while _running:
             messages_batch: list[tuple[str, dict]] = []
             now = time.monotonic()
-            if now - last_reclaim >= 30.0:
+            if now - last_reclaim >= settings.reclaim_interval_s:
                 last_reclaim = now
                 messages_batch = reclaim_stale_jobs(r)
 
@@ -186,7 +193,7 @@ def main() -> None:
                     settings.consumer_name,
                     {settings.stream_key: ">"},
                     count=1,
-                    block=2000,
+                    block=settings.block_ms,
                 )
                 if not entries:
                     continue
@@ -196,11 +203,18 @@ def main() -> None:
             for msg_id, fields in messages_batch:
                 raw = fields.get("payload", "{}")
                 try:
+                    if conn.closed or conn.broken:
+                        conn = psycopg.connect(settings.database_url, autocommit=False)
                     job = json.loads(raw)
                     process_job(job, r, s3, conn)
                     r.xack(settings.stream_key, settings.consumer_group, msg_id)
                 except Exception as exc:
                     log.exception("Failed job %s: %s", msg_id, exc)
+                    if conn.closed or conn.broken:
+                        try:
+                            conn = psycopg.connect(settings.database_url, autocommit=False)
+                        except Exception:
+                            pass
                     job = json.loads(raw) if raw else {}
                     attempt = int(job.get("attempt", 1))
                     org_id = job.get("orgId")
