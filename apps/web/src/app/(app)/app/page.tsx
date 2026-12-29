@@ -475,34 +475,17 @@ export default function WorkspaceAppPage() {
     setBannerError(null);
 
     try {
-      const mimeType =
-        file.type ||
-        (file.name.endsWith('.md') ? 'text/markdown' : 'text/plain');
-      const presign = await apiFetch<{
-        documentId: string;
-        uploadUrl: string;
-        headers: Record<string, string>;
-      }>(`/orgs/${activeOrgId}/workspaces/${activeWsId}/documents/presign`, {
-        method: 'POST',
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType,
-          sizeBytes: file.size,
-        }),
-      });
-
-      const putRes = await fetch(presign.uploadUrl, {
-        method: 'PUT',
-        headers: presign.headers,
-        body: file,
-      });
-      if (!putRes.ok) throw new Error('Direct storage upload failed.');
-
-      await apiFetch(
-        `/orgs/${activeOrgId}/workspaces/${activeWsId}/documents/${presign.documentId}/confirm`,
-        { method: 'POST' },
+      const formData = new FormData();
+      formData.append('file', file);
+      await apiFetch<{ documentId: string; status: string }>(
+        `/orgs/${activeOrgId}/workspaces/${activeWsId}/documents/upload`,
+        {
+          method: 'POST',
+          body: formData,
+        },
       );
       await loadDocuments();
+      setBannerNotice(`Uploaded "${file.name}" — processing started.`);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {

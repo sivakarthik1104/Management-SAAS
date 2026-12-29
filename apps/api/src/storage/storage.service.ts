@@ -46,6 +46,21 @@ export class StorageService {
     return `orgs/${orgId}/workspaces/${workspaceId}/docs/${documentId}/${sanitized}`;
   }
 
+  async uploadBuffer(
+    key: string,
+    body: Buffer,
+    mimeType: string,
+  ): Promise<void> {
+    await this.internalClient.send(
+      new PutObjectCommand({
+        Bucket: env.s3Bucket,
+        Key: key,
+        Body: body,
+        ContentType: mimeType,
+      }),
+    );
+  }
+
   async createPresignedPutUrl(
     key: string,
     mimeType: string,

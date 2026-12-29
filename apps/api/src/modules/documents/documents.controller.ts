@@ -8,8 +8,11 @@ import {
   Param,
   Post,
   Res,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import crypto from 'node:crypto';
 import { presignUploadSchema } from '@ks/shared';
@@ -58,6 +61,142 @@ export class DocumentsController {
       return res.rows;
     });
     return { data: rows };
+  }
+
+  /**
+   * Reliable server-side upload endpoint (avoids browser-to-S3 CORS and AWS SDK
+   * presigned checksum quirks on Supabase Storage / Cloudflare R2).
+   */
+  @Post('upload')
+  @UseGuards(RolesGuard)
+  @Roles('member')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 25 * 1024 * 1024 } }),
+  )
+  async uploadDirect(
+    @Param('orgId') orgId: string,
+    @Param('wsId') wsId: string,
+    @CurrentUser() user: AuthUser,
+    @UploadedFile()
+    file:
+      | {
+          originalname: string;
+          mimetype: string;
+          size: number;
+          buffer: Buffer;
+        }
+      | undefined,
+  ) {
+    if (!file || !file.buffer?.length) {
+      throw new BadRequestException('No file uploaded.');
+    }
+
+    const lowerName = file.originalname.toLowerCase();
+    const mimeType =
+      file.mimetype && file.mimetype !== 'application/octet-stream'
+        ? file.mimetype
+        : lowerName.endsWith('.pdf')
+          ? 'application/pdf'
+          : lowerName.endsWith('.docx')
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : lowerName.endsWith('.md')
+              ? 'text/markdown'
+              : 'text/plain';
+
+    await this.quota.assertCanUpload(orgId, file.size);
+
+    if (
+      mimeType === 'application/pdf' &&
+      !file.buffer.subarray(0, 4).equals(Buffer.from('%PDF'))
+    ) {
+      throw new BadRequestException({
+        code: 'INVALID_FILE_SIGNATURE',
+        message: 'Uploaded file is not a valid PDF.',
+      });
+    }
+    if (
+      mimeType ===
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' &&
+      !(file.buffer[0] === 0x50 && file.buffer[1] === 0x4b)
+    ) {
+      throw new BadRequestException({
+        code: 'INVALID_FILE_SIGNATURE',
+        message: 'Uploaded file is not a valid DOCX archive.',
+      });
+    }
+
+    const documentId = crypto.randomUUID();
+    const storageKey = this.storage.buildStorageKey(
+      orgId,
+      wsId,
+      documentId,
+      file.originalname,
+    );
+    const title = file.originalname.replace(/\.[^/.]+$/, '').slice(0, 180);
+
+    try {
+      await this.storage.uploadBuffer(storageKey, file.buffer, mimeType);
+    } catch (err) {
+      console.error('[UPLOAD S3 ERROR]', err);
+      throw new BadRequestException({
+        code: 'STORAGE_UPLOAD_FAILED',
+        message:
+          err instanceof Error
+            ? `Storage upload failed: ${err.message}`
+            : 'Storage upload failed.',
+      });
+    }
+
+    await this.db.withTenant(orgId, async (client) => {
+      await client.query(
+        `INSERT INTO documents (
+           id, org_id, workspace_id, uploaded_by, title, original_name,
+           mime_type, size_bytes, storage_key, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued')`,
+        [
+          documentId,
+          orgId,
+          wsId,
+          user.id,
+          title,
+          file.originalname,
+          mimeType,
+          file.size,
+          storageKey,
+        ],
+      );
+    });
+
+    await this.redis.enqueueIngestJob({
+      jobId: crypto.randomUUID(),
+      documentId,
+      orgId,
+      workspaceId: wsId,
+      uploadedBy: user.id,
+      storageKey,
+      mimeType,
+      originalName: file.originalname,
+      attempt: 1,
+      enqueuedAt: new Date().toISOString(),
+    });
+
+    await this.quota.recordUsageEvent({
+      orgId,
+      workspaceId: wsId,
+      userId: user.id,
+      eventType: 'storage_add',
+      storageDeltaBytes: file.size,
+    });
+
+    await this.redis.publishDocumentEvent({
+      documentId,
+      orgId,
+      workspaceId: wsId,
+      status: 'queued',
+      updatedAt: new Date().toISOString(),
+    });
+
+    return { documentId, status: 'queued' };
   }
 
   @Post('presign')
