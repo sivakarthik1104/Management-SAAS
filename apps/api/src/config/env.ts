@@ -42,6 +42,7 @@ export const env = {
     | 'none',
   cookieDomain: clean(process.env.COOKIE_DOMAIN) || undefined,
 
+  storageProvider: clean(process.env.STORAGE_PROVIDER, 'postgres').toLowerCase(),
   s3Endpoint: clean(process.env.S3_ENDPOINT) || undefined,
   s3PublicEndpoint:
     clean(process.env.S3_PUBLIC_ENDPOINT) ||

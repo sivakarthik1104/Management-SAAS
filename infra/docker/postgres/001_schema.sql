@@ -154,6 +154,14 @@ CREATE INDEX IF NOT EXISTS idx_documents_ws_status ON documents(org_id, workspac
 CREATE INDEX IF NOT EXISTS idx_documents_ws_hash   ON documents(workspace_id, content_sha256)
   WHERE content_sha256 IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS document_files (
+  document_id UUID PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  org_id      UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  mime_type   TEXT NOT NULL,
+  content     BYTEA NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS document_chunks (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id        UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -321,6 +329,7 @@ DECLARE
     'workspaces',
     'workspace_members',
     'documents',
+    'document_files',
     'document_chunks',
     'conversations',
     'messages',

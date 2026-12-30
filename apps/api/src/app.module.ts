@@ -10,6 +10,7 @@ import { AuthService } from './modules/auth/auth.service';
 import { OrgsController } from './modules/orgs/orgs.controller';
 import { WorkspacesController } from './modules/workspaces/workspaces.controller';
 import { DocumentsController } from './modules/documents/documents.controller';
+import { DocumentFileController } from './modules/documents/document-file.controller';
 import { RagService } from './modules/rag/rag.service';
 import { ChatController } from './modules/chat/chat.controller';
 import { SharesController } from './modules/shares/shares.controller';
@@ -25,6 +26,7 @@ import { RollupService } from './modules/analytics/rollup.service';
     OrgsController,
     WorkspacesController,
     DocumentsController,
+    DocumentFileController,
     ChatController,
     SharesController,
     BillingController,

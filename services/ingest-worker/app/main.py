@@ -14,7 +14,11 @@ import redis
 
 from app.chunking import chunk_segments
 from app.config import settings
-from app.db import replace_chunks_and_mark_ready, set_document_status
+from app.db import (
+    load_document_bytes,
+    replace_chunks_and_mark_ready,
+    set_document_status,
+)
 from app.embeddings import embed_texts
 from app.parsers import parse_document
 
@@ -93,8 +97,13 @@ def process_job(
         r, org_id=org_id, workspace_id=workspace_id, document_id=document_id, status="processing"
     )
 
-    obj = s3.get_object(Bucket=settings.s3_bucket, Key=storage_key)
-    raw_bytes: bytes = obj["Body"].read()
+    if storage_key.startswith("pg://"):
+        raw_bytes: bytes = load_document_bytes(conn, org_id, document_id)
+    else:
+        if s3 is None:
+            s3 = make_s3_client()
+        obj = s3.get_object(Bucket=settings.s3_bucket, Key=storage_key)
+        raw_bytes = obj["Body"].read()
     digest = hashlib.sha256(raw_bytes).hexdigest()
 
     segments, page_count = parse_document(raw_bytes, mime_type, original_name)
@@ -174,7 +183,7 @@ def main() -> None:
         health_check_interval=30,
     )
     ensure_group(r)
-    s3 = make_s3_client()
+    s3 = None if settings.storage_provider == "postgres" else make_s3_client()
     conn = psycopg.connect(settings.database_url, autocommit=False)
 
     log.info(

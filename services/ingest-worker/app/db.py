@@ -5,6 +5,27 @@ from app.chunking import Chunk
 from app.config import settings
 
 
+def load_document_bytes(
+    conn: psycopg.Connection,
+    org_id: str,
+    document_id: str,
+) -> bytes:
+    """Loads binary file content stored directly in Neon PostgreSQL."""
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('app.org_id', %s, true)", (org_id,))
+            cur.execute(
+                "SELECT content FROM document_files WHERE document_id = %s AND org_id = %s",
+                (document_id, org_id),
+            )
+            row = cur.fetchone()
+            if not row or row[0] is None:
+                raise FileNotFoundError(
+                    f"No binary content found in document_files for document {document_id}."
+                )
+            return bytes(row[0])
+
+
 def set_document_status(
     conn: psycopg.Connection,
     org_id: str,

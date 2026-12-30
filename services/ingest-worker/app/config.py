@@ -20,6 +20,7 @@ class Settings:
     block_ms: int = int(_clean("INGEST_BLOCK_MS", "2000") or "2000")
     reclaim_interval_s: float = float(_clean("INGEST_RECLAIM_INTERVAL_S", "30") or "30")
 
+    storage_provider: str = _clean("STORAGE_PROVIDER", "postgres").lower()
     s3_endpoint: str | None = _clean("S3_ENDPOINT") or None
     s3_region: str = _clean("S3_REGION", "us-east-1")
     s3_bucket: str = _clean("S3_BUCKET", "knowledge-docs")

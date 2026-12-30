@@ -1,9 +1,9 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 import { env } from '../../config/env';
 
 @Injectable()
-export class DatabaseService implements OnModuleDestroy {
+export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly appPool: Pool;
   private readonly adminPool: Pool;
 
@@ -76,6 +76,33 @@ export class DatabaseService implements OnModuleDestroy {
     params?: unknown[],
   ): Promise<QueryResult<T>> {
     return this.adminPool.query<T>(text, params);
+  }
+
+  async onModuleInit(): Promise<void> {
+    // Idempotently ensure Postgres-backed file storage table exists with RLS.
+    try {
+      await this.adminPool.query(`
+        CREATE TABLE IF NOT EXISTS document_files (
+          document_id UUID PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+          org_id      UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          mime_type   TEXT NOT NULL,
+          content     BYTEA NOT NULL,
+          created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        GRANT SELECT, INSERT, UPDATE, DELETE ON document_files TO app_user;
+        ALTER TABLE document_files ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE document_files FORCE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS tenant_isolation ON document_files;
+        CREATE POLICY tenant_isolation ON document_files
+          USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+          WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+      `);
+    } catch (err) {
+      console.error(
+        '[DB] document_files bootstrap warning:',
+        err instanceof Error ? err.message : err,
+      );
+    }
   }
 
   async onModuleDestroy(): Promise<void> {

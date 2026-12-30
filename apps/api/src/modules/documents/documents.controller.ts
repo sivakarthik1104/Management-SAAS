@@ -7,13 +7,14 @@ import {
   NotFoundException,
   Param,
   Post,
+  Req,
   Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
 import { presignUploadSchema } from '@ks/shared';
 import { DatabaseService } from '../../common/db/database.service';
@@ -33,6 +34,8 @@ import { StorageService } from '../../storage/storage.service';
 import { RedisService } from '../../queue/redis.service';
 import { QuotaService } from '../billing/quota.service';
 import { AuditService } from '../audit/audit.service';
+import { env } from '../../config/env';
+import { signFileToken } from './document-file.controller';
 
 @Controller('orgs/:orgId/workspaces/:wsId/documents')
 @UseGuards(JwtAuthGuard, OrgContextGuard, WorkspaceAccessGuard)
@@ -126,25 +129,25 @@ export class DocumentsController {
     }
 
     const documentId = crypto.randomUUID();
-    const storageKey = this.storage.buildStorageKey(
-      orgId,
-      wsId,
-      documentId,
-      file.originalname,
-    );
+    const usePostgres = env.storageProvider === 'postgres';
+    const storageKey = usePostgres
+      ? `pg://${orgId}/${wsId}/${documentId}`
+      : this.storage.buildStorageKey(orgId, wsId, documentId, file.originalname);
     const title = file.originalname.replace(/\.[^/.]+$/, '').slice(0, 180);
 
-    try {
-      await this.storage.uploadBuffer(storageKey, file.buffer, mimeType);
-    } catch (err) {
-      console.error('[UPLOAD S3 ERROR]', err);
-      throw new BadRequestException({
-        code: 'STORAGE_UPLOAD_FAILED',
-        message:
-          err instanceof Error
-            ? `Storage upload failed: ${err.message}`
-            : 'Storage upload failed.',
-      });
+    if (!usePostgres) {
+      try {
+        await this.storage.uploadBuffer(storageKey, file.buffer, mimeType);
+      } catch (err) {
+        console.error('[UPLOAD S3 ERROR]', err);
+        throw new BadRequestException({
+          code: 'STORAGE_UPLOAD_FAILED',
+          message:
+            err instanceof Error
+              ? `Storage upload failed: ${err.message}`
+              : 'Storage upload failed.',
+        });
+      }
     }
 
     await this.db.withTenant(orgId, async (client) => {
@@ -165,6 +168,13 @@ export class DocumentsController {
           storageKey,
         ],
       );
+      if (usePostgres) {
+        await client.query(
+          `INSERT INTO document_files (document_id, org_id, mime_type, content)
+           VALUES ($1, $2, $3, $4)`,
+          [documentId, orgId, mimeType, file.buffer],
+        );
+      }
     });
 
     await this.redis.enqueueIngestJob({
@@ -400,6 +410,7 @@ export class DocumentsController {
     @Param('orgId') orgId: string,
     @Param('wsId') wsId: string,
     @Param('docId') docId: string,
+    @Req() req: Request,
   ) {
     const doc = await this.db.withTenant(orgId, async (client) => {
       const res = await client.query<{
@@ -415,6 +426,21 @@ export class DocumentsController {
       return res.rows[0] ?? null;
     });
     if (!doc) throw new NotFoundException('Document not found.');
+
+    if (doc.storage_key.startsWith('pg://')) {
+      const proto =
+        (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() ||
+        req.protocol ||
+        'https';
+      const host = req.get('host');
+      const token = signFileToken(orgId, docId, 900);
+      return {
+        url: `${proto}://${host}/api/v1/documents/${docId}/file?token=${encodeURIComponent(token)}`,
+        mimeType: doc.mime_type,
+        fileName: doc.original_name,
+      };
+    }
+
     const url = await this.storage.createPresignedGetUrl(
       doc.storage_key,
       doc.original_name,
@@ -484,7 +510,9 @@ export class DocumentsController {
     });
     if (!doc) throw new NotFoundException('Document not found.');
 
-    await this.storage.deleteObject(doc.storage_key).catch(() => undefined);
+    if (!doc.storage_key.startsWith('pg://')) {
+      await this.storage.deleteObject(doc.storage_key).catch(() => undefined);
+    }
     await this.quota.recordUsageEvent({
       orgId,
       workspaceId: wsId,
