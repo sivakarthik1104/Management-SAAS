@@ -15,6 +15,23 @@ export interface StreamCompletionResult {
   completionTokens: number;
 }
 
+const STOP_WORDS = new Set([
+  'the', 'is', 'are', 'was', 'were', 'what', 'which', 'who', 'where', 'when',
+  'how', 'why', 'tell', 'give', 'list', 'show', 'about', 'from', 'with', 'this',
+  'that', 'your', 'their', 'his', 'her', 'its', 'have', 'has', 'had', 'does',
+  'did', 'can', 'could', 'would', 'should', 'and', 'for', 'into', 'resume',
+  'document', 'file', 'pdf', 'please', 'explain', 'describe', 'find', 'me', 'my',
+]);
+
+const SECTION_SYNONYMS: Record<string, string[]> = {
+  skill: ['skills', 'technologies', 'tools', 'languages', 'frameworks', 'stack', 'python', 'java', 'sql', 'react', 'node', 'javascript', 'typescript'],
+  education: ['education', 'degree', 'university', 'college', 'btech', 'bsc', 'msc', 'gpa', 'cgpa', 'graduated', 'school', 'academic'],
+  experience: ['experience', 'work', 'intern', 'internship', 'company', 'role', 'engineer', 'developer', 'worked', 'responsibilities'],
+  project: ['project', 'projects', 'built', 'developed', 'created', 'app', 'system', 'github', 'deployed'],
+  contact: ['email', 'phone', 'linkedin', 'github', 'address', 'location', 'contact', 'gmail', 'number'],
+  certification: ['certificate', 'certification', 'certifications', 'award', 'awards', 'achievement', 'course'],
+};
+
 @Injectable()
 export class LlmService {
   /** Generates a query embedding vector matching EMBEDDING_DIM. */
@@ -23,7 +40,13 @@ export class LlmService {
     model: string;
     tokens: number;
   }> {
-    if (env.llmProvider === 'mock' || !env.openaiApiKey) {
+    const embedProvider = (
+      process.env.EMBEDDING_PROVIDER ?? env.llmProvider
+    )
+      .trim()
+      .toLowerCase();
+
+    if (embedProvider === 'mock' || !env.openaiApiKey) {
       return {
         embedding: this.deterministicEmbedding(text, env.embeddingDim),
         model: 'mock-embed',
@@ -139,6 +162,11 @@ export class LlmService {
     };
   }
 
+  /**
+   * Question-aware extractive fallback for zero-cost mock mode.
+   * Scores individual lines/sentences against query terms and section synonyms
+   * instead of always repeating the first 180 characters of the document.
+   */
   private async streamMockChat(
     messages: ChatTurn[],
     sources: CitationSource[],
@@ -151,14 +179,65 @@ export class LlmService {
       answer =
         'I could not find relevant passages in your uploaded workspace documents to answer that question. Upload a PDF, DOCX, or TXT file first, then try again.';
     } else {
-      const top = sources.slice(0, 2);
-      const summaryLines = top.map((s) => {
-        const loc = s.pageNumber
-          ? `p.${s.pageNumber}`
-          : s.sectionTitle ?? 'excerpt';
-        return `- Based on **${s.documentTitle}** (${loc}): "${s.excerpt.slice(0, 180)}" [S${s.index}]`;
-      });
-      answer = `[Mock LLM Mode] Here is what your documents say about *"${question.slice(0, 120)}"*:\n\n${summaryLines.join('\n')}`;
+      const queryTerms = this.extractExpandedTerms(question);
+      const candidates: Array<{ line: string; score: number; src: CitationSource }> = [];
+
+      for (const src of sources) {
+        const lines = src.excerpt
+          .split(/\n+|(?<=[.!?])\s+/)
+          .map((l) => l.replace(/\s+/g, ' ').trim())
+          .filter((l) => l.length >= 6);
+
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i];
+          const lower = line.toLowerCase();
+          let score = 0;
+          for (const term of queryTerms) {
+            if (lower.includes(term)) score += term.length >= 5 ? 2 : 1;
+          }
+          // Bonus for email/phone regex when asking for contact info
+          if (
+            queryTerms.includes('email') &&
+            /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(line)
+          ) {
+            score += 4;
+          }
+          if (
+            queryTerms.includes('phone') &&
+            /(\+?\d[\d\s\-()]{8,}\d)/.test(line)
+          ) {
+            score += 4;
+          }
+          if (score > 0) {
+            candidates.push({ line: line.slice(0, 260), score, src });
+          }
+        }
+      }
+
+      candidates.sort((a, b) => b.score - a.score);
+      const seen = new Set<string>();
+      const topMatches = candidates.filter((c) => {
+        const k = c.line.toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      }).slice(0, 4);
+
+      if (topMatches.length > 0) {
+        const bullets = topMatches.map((m) => {
+          const loc = m.src.pageNumber
+            ? `p.${m.src.pageNumber}`
+            : m.src.sectionTitle ?? 'excerpt';
+          return `- ${m.line} **(${m.src.documentTitle}, ${loc})** [S${m.src.index}]`;
+        });
+        answer = `Here is what I found for **"${question.slice(0, 100)}"** *(extractive free mode — add a free Groq/Gemini API key in Render for full AI answers)*:\n\n${bullets.join('\n')}`;
+      } else {
+        const fallback = sources[0];
+        const loc = fallback.pageNumber
+          ? `p.${fallback.pageNumber}`
+          : fallback.sectionTitle ?? 'excerpt';
+        answer = `I didn't find an exact keyword match for **"${question.slice(0, 100)}"** in free extractive mode. Closest excerpt from **${fallback.documentTitle}** (${loc}):\n\n> ${fallback.excerpt.slice(0, 320)} [S${fallback.index}]\n\n*Tip: Add a free Groq or Gemini API key (` + '`LLM_PROVIDER=openai`' + `) in Render for full conversational AI answers.*`;
+      }
     }
 
     const words = answer.split(/(\s+)/);
@@ -177,6 +256,23 @@ export class LlmService {
       promptTokens,
       completionTokens,
     };
+  }
+
+  private extractExpandedTerms(question: string): string[] {
+    const rawTokens = (question.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(
+      (t) => t.length >= 2 && !STOP_WORDS.has(t),
+    );
+    const expanded = new Set<string>(rawTokens);
+
+    for (const token of rawTokens) {
+      for (const [root, syns] of Object.entries(SECTION_SYNONYMS)) {
+        if (token.startsWith(root) || syns.includes(token)) {
+          expanded.add(root);
+          for (const s of syns) expanded.add(s);
+        }
+      }
+    }
+    return [...expanded];
   }
 
   /**

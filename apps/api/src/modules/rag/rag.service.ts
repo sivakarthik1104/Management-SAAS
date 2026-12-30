@@ -92,7 +92,7 @@ export class RagService {
       chunkId: row.id,
       pageNumber: row.page_number,
       sectionTitle: row.section_title,
-      excerpt: row.content.slice(0, 500),
+      excerpt: row.content.slice(0, 2400),
       score: Number(row.score),
     }));
   }
